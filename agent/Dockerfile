@@ -1,10 +1,11 @@
 FROM golang:1.23-alpine AS goalctl
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
 COPY cmd/goalctl ./cmd/goalctl
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/goalctl ./cmd/goalctl
 
 FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/sindef/agentbox"
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 ENV GOPATH=/root/go

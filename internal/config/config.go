@@ -40,7 +40,7 @@ func Load() Config {
 		ProxyHost:             env("PROXY_HOST", "agentbox"),
 		DockerSocket:          env("DOCKER_SOCKET", "/var/run/docker.sock"),
 		DockerNetwork:         env("DOCKER_NETWORK", "agentbox-net"),
-		AgentImage:            env("AGENT_IMAGE", "agentbox-agent:latest"),
+		AgentImage:            env("AGENT_IMAGE", "ghcr.io/sindef/agentbox-agent:latest"),
 		SSHAuthorizedKeys:     os.Getenv("SSH_AUTHORIZED_KEYS"),
 		SSHAuthorizedKeysFile: env("SSH_AUTHORIZED_KEYS_FILE", filepath.Join(dataDir, "authorized_keys")),
 		VaultKey:              os.Getenv("VAULT_KEY"),

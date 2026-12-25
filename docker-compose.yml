@@ -1,6 +1,6 @@
 services:
   agent-image:
-    image: agentbox-agent:latest
+    image: ${AGENT_IMAGE:-ghcr.io/sindef/agentbox-agent:latest}
     build:
       context: .
       dockerfile: agent/Dockerfile
@@ -8,6 +8,7 @@ services:
     restart: "no"
 
   agentbox:
+    image: ${AGENTBOX_IMAGE:-ghcr.io/sindef/agentbox:latest}
     build: .
     container_name: agentbox
     hostname: agentbox
