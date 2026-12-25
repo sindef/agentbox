@@ -4,8 +4,9 @@ COPY go.mod go.sum ./
 COPY cmd/goalctl ./cmd/goalctl
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/goalctl ./cmd/goalctl
 
-FROM debian:bookworm-slim
+FROM node:22-bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/sindef/agentbox"
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=UTC
 ENV GOPATH=/root/go
@@ -25,10 +26,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     procps \
     bash \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
 RUN ARCH=$(dpkg --print-architecture) \
