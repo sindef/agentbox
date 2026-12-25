@@ -3,6 +3,7 @@ package manager
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -44,7 +45,7 @@ func TestParseWakeSpec(t *testing.T) {
 
 type mockBackend struct {
 	mu      sync.Mutex
-	onIter  func(iter int, prompt string, emit func(string, string)) error
+	onIter  func(ctx context.Context, iter int, prompt string, emit func(string, string)) error
 	running bool
 	iters   int
 	prompts []string
@@ -71,14 +72,14 @@ func (m *mockBackend) ExecPTYStart(context.Context, string, []string, string, in
 }
 func (m *mockBackend) ExecResize(context.Context, string, int, int) error                     { return nil }
 func (m *mockBackend) Prepare(context.Context, string, string, runner.PrepareConfig) error    { return nil }
-func (m *mockBackend) RunIteration(_ context.Context, _, _ string, cfg runner.IterConfig, emit func(string, string)) error {
+func (m *mockBackend) RunIteration(ctx context.Context, _, _ string, cfg runner.IterConfig, emit func(string, string)) error {
 	m.mu.Lock()
 	m.iters++
 	m.prompts = append(m.prompts, cfg.Prompt)
 	fn := m.onIter
 	m.mu.Unlock()
 	if fn != nil {
-		return fn(cfg.Iteration, cfg.Prompt, emit)
+		return fn(ctx, cfg.Iteration, cfg.Prompt, emit)
 	}
 	return nil
 }
@@ -117,7 +118,7 @@ func TestManagerSleepWakeNudgeDone(t *testing.T) {
 	mgr.backoff = 20 * time.Millisecond
 	defer mgr.Shutdown()
 
-	mb.onIter = func(iter int, prompt string, emit func(string, string)) error {
+	mb.onIter = func(_ context.Context, iter int, prompt string, emit func(string, string)) error {
 		switch iter {
 		case 1:
 			_, err := mgr.HandleSleep(currentGoalID(s), "1h", "waiting for webhook")
@@ -175,4 +176,67 @@ func currentGoalID(s *store.Store) string {
 		return ""
 	}
 	return gs[0].ID
+}
+
+func TestManagerTimeoutAndErrorBackoff(t *testing.T) {
+	dir := t.TempDir()
+	v, err := crypto.Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(dir, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	cfg := config.Config{
+		DataDir:       dir,
+		ProxyAddr:     ":4000",
+		ProxyHost:     "agentbox",
+		DockerNetwork: "net",
+		AgentImage:    "img",
+		IterTimeout:   60 * time.Millisecond,
+	}
+	mb := &mockBackend{}
+	p := proxy.New(func(string) (string, bool) { return "", false }, nil, nil)
+	mgr := NewWithBackend(cfg, s, mb, p)
+	mgr.backoff = 25 * time.Millisecond
+	mgr.maxBackoff = 120 * time.Millisecond
+	defer mgr.Shutdown()
+
+	var timestamps []time.Time
+	var tmu sync.Mutex
+	mb.onIter = func(ctx context.Context, iter int, _ string, _ func(string, string)) error {
+		tmu.Lock()
+		timestamps = append(timestamps, time.Now())
+		tmu.Unlock()
+		switch iter {
+		case 1:
+			<-ctx.Done()
+			return ctx.Err()
+		case 2, 3:
+			return errors.New("boom")
+		case 4:
+			return mgr.HandleDone(currentGoalID(s), "recovered")
+		}
+		return nil
+	}
+
+	g, err := mgr.Launch(context.Background(), LaunchSpec{Prompt: "recover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, s, g.ID, "done")
+
+	tmu.Lock()
+	defer tmu.Unlock()
+	if len(timestamps) != 4 {
+		t.Fatalf("got %d iterations, want 4", len(timestamps))
+	}
+	gap23 := timestamps[2].Sub(timestamps[1])
+	gap34 := timestamps[3].Sub(timestamps[2])
+	if gap34 <= gap23 {
+		t.Fatalf("expected exponential backoff: gap23=%v gap34=%v", gap23, gap34)
+	}
 }

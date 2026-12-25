@@ -43,10 +43,10 @@ func (a *App) updateLaunch(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		a.mode = viewGoals
 		return a, nil
-	case "tab", "down":
+	case "tab":
 		f.focus = (f.focus + 1) % launchFieldCount
 		return a, nil
-	case "shift+tab", "up":
+	case "shift+tab":
 		f.focus = (f.focus - 1 + launchFieldCount) % launchFieldCount
 		return a, nil
 	case "ctrl+s":

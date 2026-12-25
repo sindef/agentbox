@@ -88,10 +88,10 @@ func (a *App) updateProfileForm(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		a.mode = viewProfiles
 		return a, nil
-	case "tab", "down":
+	case "tab":
 		f.focus = (f.focus + 1) % 3
 		return a, nil
-	case "shift+tab", "up":
+	case "shift+tab":
 		f.focus = (f.focus - 1 + 3) % 3
 		return a, nil
 	case "ctrl+s":

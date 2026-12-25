@@ -39,6 +39,9 @@ type ContainerSpec struct {
 	Network    string
 	VolumeName string
 	Labels     map[string]string
+	ShmSize    int64
+	Memory     int64
+	PidsLimit  int64
 }
 
 func New(socketPath string) *Client {
@@ -165,13 +168,24 @@ func (c *Client) CreateContainer(ctx context.Context, spec ContainerSpec) (strin
 	if spec.WorkDir == "" {
 		spec.WorkDir = "/workspace"
 	}
+	shmSize := spec.ShmSize
+	if shmSize == 0 {
+		shmSize = 512 * 1024 * 1024
+	}
 	hostCfg := map[string]any{
 		"Dns":           []string{"1.1.1.1", "9.9.9.9"},
 		"DnsSearch":     []string{"."},
 		"NetworkMode":   spec.Network,
 		"Init":          true,
+		"ShmSize":       shmSize,
 		"Tmpfs":         map[string]string{"/run/agentbox": "rw,nosuid,size=16m"},
 		"RestartPolicy": map[string]any{"Name": "unless-stopped"},
+	}
+	if spec.Memory > 0 {
+		hostCfg["Memory"] = spec.Memory
+	}
+	if spec.PidsLimit > 0 {
+		hostCfg["PidsLimit"] = spec.PidsLimit
 	}
 	if spec.VolumeName != "" {
 		hostCfg["Binds"] = []string{spec.VolumeName + ":/workspace"}

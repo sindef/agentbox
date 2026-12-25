@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -161,11 +162,12 @@ func (l *goalLoop) ping() {
 }
 
 type Manager struct {
-	cfg     config.Config
-	store   *store.Store
-	backend Backend
-	proxy   *proxy.Proxy
-	backoff time.Duration
+	cfg        config.Config
+	store      *store.Store
+	backend    Backend
+	proxy      *proxy.Proxy
+	backoff    time.Duration
+	maxBackoff time.Duration
 
 	mu    sync.Mutex
 	loops map[string]*goalLoop
@@ -178,13 +180,14 @@ func New(cfg config.Config, s *store.Store, d *docker.Client, p *proxy.Proxy) *M
 
 func NewWithBackend(cfg config.Config, s *store.Store, b Backend, p *proxy.Proxy) *Manager {
 	return &Manager{
-		cfg:     cfg,
-		store:   s,
-		backend: b,
-		proxy:   p,
-		backoff: 3 * time.Second,
-		loops:   make(map[string]*goalLoop),
-		subs:    make(map[chan Event]struct{}),
+		cfg:        cfg,
+		store:      s,
+		backend:    b,
+		proxy:      p,
+		backoff:    3 * time.Second,
+		maxBackoff: 5 * time.Minute,
+		loops:      make(map[string]*goalLoop),
+		subs:       make(map[chan Event]struct{}),
 	}
 }
 
@@ -402,6 +405,9 @@ func (m *Manager) Launch(ctx context.Context, spec LaunchSpec) (store.Goal, erro
 		Network:    m.cfg.DockerNetwork,
 		VolumeName: volName,
 		Labels:     labels,
+		ShmSize:    int64(m.cfg.AgentShmMB) * 1024 * 1024,
+		Memory:     int64(m.cfg.AgentMemMB) * 1024 * 1024,
+		PidsLimit:  m.cfg.AgentPidsLimit,
 	}
 	if spec.Runner == "generic" && strings.TrimSpace(spec.RunnerImage) != "" {
 		cspec.Entrypoint = []string{"/bin/sh", "-c"}
@@ -500,6 +506,7 @@ func (m *Manager) runLoop(ctx context.Context, l *goalLoop) {
 		l.mu.Unlock()
 	}()
 
+	consecErrs := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -579,7 +586,13 @@ func (m *Manager) runLoop(ctx context.Context, l *goalLoop) {
 		msgs := l.pendingMsgs
 		l.pendingMsgs = nil
 		ctxFiles := append([]string(nil), l.ctxFiles...)
-		iterCtx, iterCancel := context.WithCancel(ctx)
+		var iterCtx context.Context
+		var iterCancel context.CancelFunc
+		if m.cfg.IterTimeout > 0 {
+			iterCtx, iterCancel = context.WithTimeout(ctx, m.cfg.IterTimeout)
+		} else {
+			iterCtx, iterCancel = context.WithCancel(ctx)
+		}
 		l.iterCancel = iterCancel
 		l.mu.Unlock()
 
@@ -596,6 +609,7 @@ func (m *Manager) runLoop(ctx context.Context, l *goalLoop) {
 		}, func(kind, text string) {
 			m.emit(g.ID, kind, text)
 		})
+		timedOut := errors.Is(iterCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		iterCancel()
 		l.mu.Lock()
 		l.iterCancel = nil
@@ -605,8 +619,14 @@ func (m *Manager) runLoop(ctx context.Context, l *goalLoop) {
 		sleepNow := l.sleepRequested
 		l.mu.Unlock()
 
-		if err != nil && !pausedNow && !stoppedNow {
+		if timedOut && !pausedNow && !stoppedNow {
+			consecErrs = 0
+			m.emit(g.ID, "system", fmt.Sprintf("iteration %d timed out after %s; continuing", iter, m.cfg.IterTimeout))
+		} else if err != nil && !pausedNow && !stoppedNow {
+			consecErrs++
 			m.emit(g.ID, "error", fmt.Sprintf("iteration %d: %v", iter, err))
+		} else if err == nil {
+			consecErrs = 0
 		}
 		if pausedNow || stoppedNow {
 			continue
@@ -624,7 +644,18 @@ func (m *Manager) runLoop(ctx context.Context, l *goalLoop) {
 		if doneNow || sleepNow {
 			continue
 		}
-		timer := time.NewTimer(m.backoff)
+		wait := m.backoff
+		if consecErrs > 1 {
+			shift := consecErrs - 1
+			if shift > 7 {
+				shift = 7
+			}
+			wait = m.backoff << shift
+			if m.maxBackoff > 0 && wait > m.maxBackoff {
+				wait = m.maxBackoff
+			}
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 		case <-l.notify:
