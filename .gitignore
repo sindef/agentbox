@@ -1,4 +1,4 @@
 .env
-agentboxd
-goalctl
-data/
+/agentboxd
+/goalctl
+/data/
